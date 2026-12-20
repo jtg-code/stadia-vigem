@@ -38,6 +38,8 @@ struct tray_menu
 
 int tray_init(struct tray *tray);
 int tray_loop(BOOLEAN blocking);
+/* Registers a modeless window (or NULL): tray_loop then runs IsDialogMessage for it (Tab, Esc, Enter). */
+void tray_set_dialog(HWND hwnd);
 void tray_update(struct tray *tray);
 void tray_exit();
 void tray_register_device_notification(GUID filter, void (*cb)(UINT, LPTSTR));
