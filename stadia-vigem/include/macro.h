@@ -110,6 +110,8 @@ struct parse_diag
     int warnings;
 };
 
+/* config_parse: 0 = ok, 1 = loaded but at least one line was rejected (diag names the first), -1 = unusable. Caller: config_free. */
+/* config_validate: 0 = valid, 1 = invalid (diag->msg), -1 = bad argument. steps_parse: 0 = ok, -1 = error (diag->line, 1-based). */
 int config_parse(const WCHAR *text, size_t len, struct app_config *out, struct parse_diag *d);
 int config_serialize(const struct app_config *c, WCHAR **out_text); /* caller frees with free() */
 int config_validate(const struct app_config *c, struct parse_diag *d); /* limits, trigger conflicts */
