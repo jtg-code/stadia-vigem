@@ -23,7 +23,7 @@ Plan-Version 1, 2026-12-20. Ziel-Branch `feature/ui-settings`. Pakete `SV-MAKRO-
 | Nr | Blocker | Wirkung | Lösung |
 |---|---|---|---|
 | B1 | Das ViGEmClient-Submodul ist nicht ausgecheckt (`git submodule status` → `-e86924356d…`, Ordner `ViGEmClient/` leer). | Jeder Bau von `stadia-vigem-*.exe` im Repo scheitert (Build.ps1:113 braucht `ViGEmClient/src/*.cpp` und `ViGEmClient/include`). | SV-MAKRO-1, Schritt 1: `git submodule update --init` (nur lokal, ändert keinen Commit). In einer Wegwerfkopie geprüft: Der gepinnte Stand e869243 lässt sich klonen und baut grün. |
-| B2 | Hardware-Prüfung mit dem echten Stadia-Controller ist blockiert. HidHide verbirgt das Gerät vor Prozessen, die nicht auf der Whitelist stehen (Öffnen mit Zugriff 0 → `ERROR_ACCESS_DENIED` (5)). Zusätzlich hält die installierte Instanz `%USERPROFILE%\stadia-vigem-x86.exe` den Controller. | Nur die Hardware-Abnahmen sind betroffen (Assist/Capture über Bluetooth, Vorlagen im Spiel). Die Implementierung ist nicht blockiert. | Entscheidungspunkt E7: Der Nutzer beendet die Instanz und nimmt den Dev-Exe-Pfad in HidHide auf. Bis dahin gilt die Verifikation ohne Hardware (Unit-Tests, E2E über ViGEm/XInput, UI-Automation). |
+| B2 | Hardware-Prüfung mit dem echten Stadia-Controller ist blockiert. HidHide verbirgt das Gerät vor Prozessen, die nicht auf der Whitelist stehen (Öffnen mit Zugriff 0 → `ERROR_ACCESS_DENIED` (5)). Zusätzlich hält die installierte Instanz von `stadia-vigem-x86.exe` den Controller. | Nur die Hardware-Abnahmen sind betroffen (Assist/Capture über Bluetooth, Vorlagen im Spiel). Die Implementierung ist nicht blockiert. | Entscheidungspunkt E7: Der Nutzer beendet die Instanz und nimmt den Dev-Exe-Pfad in HidHide auf. Bis dahin gilt die Verifikation ohne Hardware (Unit-Tests, E2E über ViGEm/XInput, UI-Automation). |
 
 Kein Blocker, aber offen (gelb): Das Bluetooth-Layout von Assist/Capture ist unbelegt (siehe Analyse). Die CI läuft auf dem Feature-Branch nicht (siehe E5). Das lokale Modell war nicht verfügbar.
 
@@ -88,7 +88,7 @@ Erfolg heißt:
 | Lokales Modell (`mcp__lokal__*`) | rot | `lokal_status`: FreeToken-Engine aus, Aufruf → sofortiger Fehler, normal weitergearbeitet |
 | Arbeitsbaum, Sperren | grün | `master`, `git status` sauber, keine `.git/*.lock` |
 | Remote, Push-Recht | grün | `ssh -T git@github.com` → authentifiziert; `gh api repos/<owner>/stadia-vigem` → `push: true`, öffentlich, Fork von `walkco/stadia-vigem`; `feature/ui-settings` existiert remote nicht |
-| SSH-Schlüssel | grün | ED25519 vorhanden, Fingerabdruck `SHA256:HT9f2pSb…` (nur Existenz und Fingerabdruck geprüft) |
+| SSH-Schlüssel | grün | ED25519 vorhanden (nur Existenz geprüft) |
 | ViGEmClient-Submodul | **rot (B1)** | siehe Blocker |
 | Toolchain | grün | VS 2026 Community und Professional 18.9; MSVC 14.51.36231 (dazu 14.44, 14.38); `vcvarsall.bat` vorhanden; nach vcvarsall liegen `cl.exe`, `lib.exe`, `rc.exe` (SDK 10.0.26100) im PATH |
 | SDK-Bibliotheken | grün | ComCtl32.Lib, User32.Lib, shell32.lib, Uxtheme.lib, WinMM.Lib, hid.lib, SetupAPI.Lib (SDK 10.0.26100, x64) |

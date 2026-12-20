@@ -3,7 +3,8 @@ param (
     [Parameter()][ValidateSet("DEBUG", "RELEASE")][string]$Configuration = "DEBUG",
     [Parameter()][ValidateSet("x86", "x64")][string]$Architecture = "x86",
     [Parameter()][bool]$SkipBuildToolsSetup = $false,
-    [Parameter()][switch]$RunTests
+    [Parameter()][switch]$RunTests,
+    [Parameter()][switch]$E2E
 )
 
 $script:CommonFlags = @("/Zi", "/W4", "/EHsc", "/DWIN32", "/D_UNICODE", "/DUNICODE")
@@ -195,6 +196,38 @@ function Invoke-Run-Tests {
     }
 }
 
+# End-to-end test (virtual X360 pad via ViGEmBus, read back with XInput): builds
+# tests/e2e/macro_e2e.c into bin/tests/ and runs it. Not part of -RunTests and not run in CI.
+# Exit code 0 = passed or skipped ("SKIPPED: <reason>"), otherwise the number of failed checks.
+function Invoke-Run-E2E {
+    param (
+        $Architecture
+    )
+
+    $Flags = If ($Configuration -eq "DEBUG") {$script:DebugFlags} else {$script:ReleaseFlags}
+    $LibraryPath = "bin/libstadia-$Architecture.lib"
+    $OutputName = "macro_e2e-$Architecture.exe"
+    $ObjDir = "obj/tests/macro_e2e-$Architecture"
+
+    New-Item -Path "bin/tests" -ItemType Directory -Force > $null
+    New-Item -Path $ObjDir -ItemType Directory -Force > $null
+
+    $Extra = @()
+    $FirstLine = Get-Content -Path "tests/e2e/macro_e2e.c" -TotalCount 1
+    if ($FirstLine -match '^//\s*LINK:\s*(.+)$') {
+        $Extra = @($Matches[1].Trim() -split '\s+')
+    }
+
+    Write-Host "*** ${OutputName}: Build started ***"
+    Invoke-Native "cl.exe" ($Flags + $CommonFlags + @("/Ilibstadia/include", "/IViGEmClient/include", "/Istadia-vigem/include", "/Itests", "/Fo$ObjDir/", "/Febin/tests/$OutputName", "tests/e2e/macro_e2e.c", "stadia-vigem/core/*.c") + $Extra + @($LibraryPath))
+
+    & "bin/tests/$OutputName"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "*** $OutputName FAILED (exit code $LASTEXITCODE) ***"
+        exit 1
+    }
+}
+
 # Entry
 
 New-Item -Path "bin" -ItemType Directory -Force > $null
@@ -216,6 +249,9 @@ if ($Architecture -eq "x86" -Or $Architecture -eq "ALL") {
         Invoke-Build-Tests -Architecture "x86"
         Invoke-Run-Tests -Architecture "x86"
     }
+    if ($E2E) {
+        Invoke-Run-E2E -Architecture "x86"
+    }
 }
 
 if ($Architecture -eq "x64" -Or $Architecture -eq "ALL") {
@@ -226,6 +262,9 @@ if ($Architecture -eq "x64" -Or $Architecture -eq "ALL") {
     if ($RunTests) {
         Invoke-Build-Tests -Architecture "x64"
         Invoke-Run-Tests -Architecture "x64"
+    }
+    if ($E2E) {
+        Invoke-Run-E2E -Architecture "x64"
     }
 }
 
