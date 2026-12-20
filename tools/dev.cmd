@@ -1,5 +1,5 @@
 @echo off
-rem dev.cmd -- Lokaler Bau: dev.cmd <x86|x64> <DEBUG|RELEASE> [test]
+rem dev.cmd -- Lokaler Bau: dev.cmd <x86|x64> <DEBUG|RELEASE> [test|e2e]
 rem Sucht Visual Studio per vswhere, ruft vcvarsall auf und startet Build.ps1
 rem mit -SkipBuildToolsSetup (keine Modul-Installation aus der PSGallery).
 setlocal
@@ -38,6 +38,7 @@ if errorlevel 1 (
 pushd "%~dp0.."
 set "EXTRA="
 if /i "%MODE%"=="test" set "EXTRA=-RunTests"
+if /i "%MODE%"=="e2e" set "EXTRA=-E2E"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "& .\Build.ps1 -Configuration %CFG% -Architecture %ARCH% -SkipBuildToolsSetup 1 %EXTRA%; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 popd
