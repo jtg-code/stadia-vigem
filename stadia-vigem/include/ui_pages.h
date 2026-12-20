@@ -1,7 +1,7 @@
 /*
  * ui_pages.h -- Pages (tabs) of the settings window and helpers shared by the pages.
  * ui_keys_page_create, ui_hotkey_*, ui_scale, ui_font: SV-MAKRO-4.
- * ui_macros_page_create: SV-MAKRO-6 (stub in SV-MAKRO-1).
+ * ui_macros_page_create, ui_macro_edit and the macro helpers: SV-MAKRO-6.
  * Changes are additive only.
  */
 
@@ -39,5 +39,21 @@ BOOL ui_hotkey_active(void);
 /* Display text such as "Strg+Umschalt+F13", "(keine)" for an empty combination. */
 void ui_hotkey_format(const struct key_combo *k, WCHAR *buf, size_t n);
 void ui_hotkey_key_name(BYTE vk, WCHAR *buf, size_t n); /* name of a single key, e.g. "F13" */
+
+/*
+ * Macro editor and helpers (ui_macro_edit.c; used by the macro tab, ui_macros.c).
+ * ui_macro_edit is modal for owner (own message loop with IsDialogMessage; WM_QUIT is passed on).
+ * index == cfg->macro_count edits a new macro. OK validates the candidate configuration and applies it
+ * with api->apply_config; the editor stays open and shows the message if that fails. record_now starts a
+ * recording right away. Returns TRUE if the configuration was changed.
+ */
+BOOL ui_macro_edit(HWND owner, const struct app_api *api, const struct app_config *cfg, int index, BOOL record_now);
+/* Trigger buttons offered in the UI: entry 0 is "(keine)" (value 0); NULL/0 past the end. */
+int ui_trigger_count(void);
+DWORD ui_trigger_value(int i);
+const WCHAR *ui_trigger_name(DWORD stadia_button); /* "(keine)" for 0 */
+/* Replaces macro index of cfg by a deep copy of m (index == macro_count appends). FALSE if memory ran out. */
+BOOL ui_config_put_macro(struct app_config *cfg, int index, const struct macro *m);
+void ui_config_remove_macro(struct app_config *cfg, int index);
 
 #endif /* UI_PAGES_H */
