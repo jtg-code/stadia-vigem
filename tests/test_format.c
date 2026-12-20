@@ -313,7 +313,13 @@ int main(void)
     CHECK_EQ(parse(L"[macro.1]\nname=leer\nenabled=1\ntrigger=A\n", &c, &d), 0);
     CHECK_EQ(config_validate(&c, &d), 1);
     c.macros[0].type = MACRO_KEYS;
+    CHECK_EQ(config_validate(&c, &d), 1); /* active keys macro without a key combination */
+    CHECK(d.msg[0] != 0);
+    c.macros[0].keys.vk = VK_F5;
     CHECK_EQ(config_validate(&c, &d), 0);
+    c.macros[0].keys.vk = 0;
+    c.macros[0].enabled = FALSE;
+    CHECK_EQ(config_validate(&c, &d), 0); /* inactive: no key needed */
     config_free(&c);
 
     /* limit: 513 steps */
@@ -332,6 +338,144 @@ int main(void)
         CHECK_EQ(d.line, 513);
         CHECK_EQ(m.step_count, 0);
         free(big);
+    }
+
+    /* limits at the exact boundary: name 63/64, 512 steps via config_parse, total 60000 ms */
+    {
+        WCHAR txt[200];
+
+        wcscpy_s(txt, 200, L"[macro.1]\nname=");
+        wmemset(txt + wcslen(txt), L'n', 63);
+        wcscpy_s(txt + 15 + 63, 200 - 78, L"\n");
+        CHECK_EQ(parse(txt, &c, &d), 0);
+        CHECK_EQ((long long)wcslen(c.macros[0].name), 63);
+        CHECK_EQ(d.warnings, 0);
+        CHECK_EQ(config_validate(&c, &d), 0);
+        wmemset(c.macros[0].name, L'n', MACRO_MAX_NAME); /* no terminator left */
+        CHECK_EQ(config_validate(&c, &d), 1);
+        config_free(&c);
+        wcscpy_s(txt, 200, L"[macro.1]\nname=");
+        wmemset(txt + wcslen(txt), L'n', 64);
+        wcscpy_s(txt + 15 + 64, 200 - 79, L"\n");
+        CHECK_EQ(parse(txt, &c, &d), 0);
+        CHECK_EQ((long long)wcslen(c.macros[0].name), 63);
+        CHECK_EQ(d.warnings, 1);
+        config_free(&c);
+    }
+    {
+        size_t cap = 600 * 16;
+        WCHAR *big = (WCHAR *)malloc(cap * sizeof(WCHAR));
+        size_t pos;
+        int i;
+
+        pos = (size_t)swprintf_s(big, cap, L"[macro.1]\nname=x\nenabled=1\ntrigger=A\n");
+        for (i = 0; i < 511; i++)
+        {
+            pos += (size_t)swprintf_s(big + pos, cap - pos, L"step=1 A=1\n");
+        }
+        pos += (size_t)swprintf_s(big + pos, cap - pos, L"step=1 END\n");
+        CHECK_EQ(config_parse(big, pos, &c, &d), 0); /* 512 steps: allowed */
+        CHECK_EQ(c.macros[0].step_count, MACRO_MAX_STEPS);
+        CHECK_EQ(config_validate(&c, &d), 0);
+        config_free(&c);
+        pos = (size_t)swprintf_s(big, cap, L"[macro.1]\nname=x\nenabled=1\ntrigger=A\n");
+        for (i = 0; i < 512; i++)
+        {
+            pos += (size_t)swprintf_s(big + pos, cap - pos, L"step=1 A=1\n");
+        }
+        pos += (size_t)swprintf_s(big + pos, cap - pos, L"step=1 END\n");
+        CHECK_EQ(config_parse(big, pos, &c, &d), 1); /* the 513th step is rejected */
+        CHECK(d.msg[0] != 0);
+        CHECK_EQ(c.macros[0].step_count, MACRO_MAX_STEPS);
+        config_free(&c);
+        free(big);
+    }
+    CHECK_EQ(parse(L"[macro.1]\nname=t\ntrigger=A\nstep=30000 A=1\nstep=30000 END\n", &c, &d), 0);
+    CHECK_EQ(config_validate(&c, &d), 0); /* exactly 60000 ms */
+    config_free(&c);
+    CHECK_EQ(parse(L"[macro.1]\nname=t\ntrigger=A\nstep=30000 A=1\nstep=30001 END\n", &c, &d), 0);
+    CHECK_EQ(config_validate(&c, &d), 1); /* 60001 ms */
+    config_free(&c);
+    {
+        struct macro m;
+
+        memset(&m, 0, sizeof(m));
+        CHECK_EQ(steps_parse(L"30000 A=1\n30000 END\n", &m, &d), 0);
+        free(m.steps);
+        memset(&m, 0, sizeof(m));
+        CHECK_EQ(steps_parse(L"30000 A=1\n30001 END\n", &m, &d), -1);
+        free(m.steps);
+    }
+
+    /* over-long values must not crash (invalid-parameter handler) and are reported */
+    {
+        WCHAR *txt = (WCHAR *)malloc(1200 * sizeof(WCHAR));
+        WCHAR val[1024];
+        int i;
+
+        for (i = 0; i < 2; i++)
+        {
+            size_t len = i == 0 ? 97 : 300;
+
+            wmemset(val, L'k', len);
+            val[len] = 0;
+            swprintf_s(txt, 1200, L"[macro.1]\ntype=keys\nkeys=%ls\n", val);
+            CHECK_EQ(parse(txt, &c, &d), 1);
+            CHECK_EQ(d.line, 3);
+            CHECK(d.msg[0] != 0);
+            config_free(&c);
+            swprintf_s(txt, 1200, L"[button.assist]\nkeys=%ls\n", val);
+            CHECK_EQ(parse(txt, &c, &d), 1);
+            CHECK(d.msg[0] != 0);
+            config_free(&c);
+        }
+        wmemset(val, L'T', 800);
+        val[800] = 0;
+        swprintf_s(txt, 1200, L"[macro.1]\ntrigger=%ls\n", val);
+        CHECK_EQ(parse(txt, &c, &d), 1);
+        CHECK_EQ(d.line, 2);
+        CHECK(d.msg[0] != 0);
+        config_free(&c);
+        /* a corrupt long line does not stop the other macros from loading */
+        swprintf_s(txt, 1200, L"[macro.1]\nname=a\ntrigger=%ls\n[macro.2]\nname=b\ntrigger=B\nenabled=1\n", val);
+        CHECK_EQ(parse(txt, &c, &d), 1);
+        CHECK_EQ(c.macro_count, 2);
+        CHECK(wcscmp(c.macros[1].name, L"b") == 0);
+        CHECK_EQ(c.macros[1].trigger, STADIA_BUTTON_B);
+        config_free(&c);
+        free(txt);
+    }
+
+    /* two active macros with maximal names on one trigger: message is cut, no crash */
+    {
+        struct macro_step s[2];
+        struct macro two[2];
+
+        memset(two, 0, sizeof(two));
+        memset(s, 0, sizeof(s));
+        s[0].set_mask = CH_A;
+        s[0].v.buttons = XUSB_GAMEPAD_A;
+        s[1].end = TRUE;
+        s[1].delay_ms = 10;
+        c.version = 1;
+        c.macro_count = 2;
+        c.macros = two;
+        c.assist.enabled = c.capture.enabled = FALSE;
+        wmemset(two[0].name, L'a', 63);
+        wmemset(two[1].name, L'b', 63);
+        two[0].enabled = two[1].enabled = TRUE;
+        two[0].trigger = two[1].trigger = STADIA_BUTTON_LEFT;
+        two[0].steps = two[1].steps = s;
+        two[0].step_count = two[1].step_count = 2;
+        CHECK_EQ(config_validate(&c, &d), 1);
+        CHECK(wcsstr(d.msg, L"derselben Taste") != NULL);
+        wmemset(two[0].name, L'a', 41);
+        two[0].name[41] = 0;
+        wmemset(two[1].name, L'b', 41);
+        two[1].name[41] = 0;
+        CHECK_EQ(config_validate(&c, &d), 1);
+        CHECK(d.msg[0] != 0);
+        memset(&c, 0, sizeof(c)); /* two[] lives on the stack: nothing to free */
     }
 
     /* step editor: parse, error line, format, unchanged macro on error */

@@ -742,6 +742,42 @@ static void test_event_buffer_limits(void)
     me_destroy(e);
 }
 
+/* A key up that did not fit into the buffer is repeated on every later call until it is delivered. */
+static void test_key_up_retry(void)
+{
+    struct app_config c = keys_config(NULL, 0);
+    struct macro_engine *e = me_create(&c, 1);
+    struct me_key_event ev[ME_MAX_KEY_EVENTS];
+    int n = -1;
+
+    me_on_input(e, STADIA_BUTTON_ASSIST | STADIA_BUTTON_CAPTURE, T0, ev, ME_MAX_KEY_EVENTS, &n);
+    CHECK_EQ(n, 2);
+
+    /* Both released, room for one: assist goes up, capture must follow on the next call without a new edge. */
+    me_on_input(e, 0, T0 + 1, ev, 1, &n);
+    CHECK_EQ(n, 1);
+    CHECK(ev_is(&ev[0], KC_CTRL | KC_SHIFT, VK_F13_, FALSE));
+    me_on_input(e, 0, T0 + 2, ev, 0, &n);
+    CHECK_EQ(n, 0);
+    me_on_input(e, 0, T0 + 3, ev, ME_MAX_KEY_EVENTS, &n);
+    CHECK_EQ(n, 1);
+    CHECK(ev_is(&ev[0], KC_WIN | KC_ALT, VK_SNAPSHOT_, FALSE));
+    me_on_input(e, 0, T0 + 4, ev, ME_MAX_KEY_EVENTS, &n);
+    CHECK_EQ(n, 0); /* delivered once, not again */
+
+    /* Binding still held across me_set_config without room: the key up comes with the next call. */
+    me_on_input(e, STADIA_BUTTON_ASSIST, T0 + 5, ev, ME_MAX_KEY_EVENTS, &n);
+    CHECK_EQ(n, 1);
+    me_set_config(e, &c, ev, 0, &n);
+    CHECK_EQ(n, 0);
+    me_on_input(e, 0, T0 + 6, ev, 0, &n);
+    CHECK_EQ(n, 0);
+    me_on_input(e, 0, T0 + 7, ev, ME_MAX_KEY_EVENTS, &n);
+    CHECK_EQ(n, 1);
+    CHECK(ev_is(&ev[0], KC_CTRL | KC_SHIFT, VK_F13_, FALSE));
+    me_destroy(e);
+}
+
 static void test_paused(void)
 {
     struct macro m[2];
@@ -973,6 +1009,7 @@ int main(void)
     test_set_config_releases();
     test_release_all();
     test_event_buffer_limits();
+    test_key_up_retry();
     test_paused();
     test_engine_jitter();
     test_channel_buttons();

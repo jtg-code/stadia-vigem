@@ -368,10 +368,11 @@ static BOOL emit(struct ev_out *o, const struct key_combo *combo, BOOL down)
     return TRUE;
 }
 
-/* Mirrors one button onto a key combo: rising edge -> down, falling edge -> up. */
-static void mirror(struct ev_out *o, const struct key_combo *combo, BOOL active, BOOL *held, DWORD bit, DWORD pressed, DWORD released)
+/* Mirrors one button onto a key combo: rising edge -> down; up is repeated every call while the
+ * button is not down, until it fits into the event buffer. */
+static void mirror(struct ev_out *o, const struct key_combo *combo, BOOL active, BOOL *held, DWORD bit, DWORD buttons, DWORD pressed)
 {
-    if (*held && (released & bit) != 0)
+    if (*held && (buttons & bit) == 0)
     {
         *held = !emit(o, combo, FALSE);
     }
@@ -445,7 +446,6 @@ INT64 me_on_input(struct macro_engine *e, DWORD stadia_buttons, INT64 now_us, st
 {
     struct ev_out o = {ev, max, 0};
     DWORD pressed;
-    DWORD released;
     DWORD handled = 0;
 
     if (e == NULL)
@@ -457,12 +457,11 @@ INT64 me_on_input(struct macro_engine *e, DWORD stadia_buttons, INT64 now_us, st
         return ME_NO_DEADLINE;
     }
     pressed = stadia_buttons & ~e->buttons;
-    released = e->buttons & ~stadia_buttons;
     e->buttons = stadia_buttons;
 
     /* Bindings work while paused; they are button mappings, not macros. */
-    mirror(&o, &e->assist.combo, e->assist.enabled, &e->assist_held, STADIA_BUTTON_ASSIST, pressed, released);
-    mirror(&o, &e->capture.combo, e->capture.enabled, &e->capture_held, STADIA_BUTTON_CAPTURE, pressed, released);
+    mirror(&o, &e->assist.combo, e->assist.enabled, &e->assist_held, STADIA_BUTTON_ASSIST, e->buttons, pressed);
+    mirror(&o, &e->capture.combo, e->capture.enabled, &e->capture_held, STADIA_BUTTON_CAPTURE, e->buttons, pressed);
 
     for (int i = 0; i < e->macro_count; i++)
     {
@@ -472,7 +471,7 @@ INT64 me_on_input(struct macro_engine *e, DWORD stadia_buttons, INT64 now_us, st
         if (m->type == MACRO_KEYS)
         {
             /* Held combos are always released; new ones only start when not paused. */
-            mirror(&o, &m->keys, edge && !e->paused, &m->keys_held, m->trigger, pressed, released);
+            mirror(&o, &m->keys, edge && !e->paused, &m->keys_held, m->trigger, e->buttons, pressed);
         }
         else if (edge && !e->paused && e->running < 0)
         {

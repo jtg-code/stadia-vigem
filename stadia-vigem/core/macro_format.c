@@ -26,6 +26,16 @@ static void diag_init(struct parse_diag *d)
     }
 }
 
+/* Formats into a fixed buffer and truncates instead of tripping the CRT invalid-parameter handler. */
+static void fmt_trunc(WCHAR *dst, size_t cap, const WCHAR *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    _vsnwprintf_s(dst, cap, _TRUNCATE, fmt, ap);
+    va_end(ap);
+}
+
 static void diag_err(struct parse_diag *d, int line, const WCHAR *fmt, ...)
 {
     va_list ap;
@@ -35,7 +45,7 @@ static void diag_err(struct parse_diag *d, int line, const WCHAR *fmt, ...)
         return; /* keep the first error */
     }
     va_start(ap, fmt);
-    vswprintf_s(d->msg, _countof(d->msg), fmt, ap);
+    _vsnwprintf_s(d->msg, _countof(d->msg), _TRUNCATE, fmt, ap);
     va_end(ap);
     d->line = line;
 }
@@ -314,7 +324,7 @@ static int parse_step_line(const WCHAR *line, struct macro_step *st, WCHAR *err,
         {
             if (n + 1 >= _countof(tok))
             {
-                swprintf_s(err, en, L"Eintrag zu lang");
+                fmt_trunc(err, en, L"Eintrag zu lang");
                 return -1;
             }
             tok[n++] = *p++;
@@ -325,7 +335,7 @@ static int parse_step_line(const WCHAR *line, struct macro_step *st, WCHAR *err,
             first = FALSE;
             if (!parse_int(tok, &v) || v < 0 || v > MACRO_MAX_DELAY_MS)
             {
-                swprintf_s(err, en, L"Wartezeit muss 0 bis %d ms sein", MACRO_MAX_DELAY_MS);
+                fmt_trunc(err, en, L"Wartezeit muss 0 bis %d ms sein", MACRO_MAX_DELAY_MS);
                 return -1;
             }
             st->delay_ms = (DWORD)v;
@@ -334,7 +344,7 @@ static int parse_step_line(const WCHAR *line, struct macro_step *st, WCHAR *err,
         {
             if (st->set_mask != 0)
             {
-                swprintf_s(err, en, L"END darf keine Zuweisungen enthalten");
+                fmt_trunc(err, en, L"END darf keine Zuweisungen enthalten");
                 return -1;
             }
             st->end = TRUE;
@@ -348,19 +358,19 @@ static int parse_step_line(const WCHAR *line, struct macro_step *st, WCHAR *err,
 
             if (st->end)
             {
-                swprintf_s(err, en, L"END darf keine Zuweisungen enthalten");
+                fmt_trunc(err, en, L"END darf keine Zuweisungen enthalten");
                 return -1;
             }
             if (eq == NULL)
             {
-                swprintf_s(err, en, L"Erwartet NAME=Wert statt '%ls'", tok);
+                fmt_trunc(err, en, L"Erwartet NAME=Wert statt '%.40ls'", tok);
                 return -1;
             }
             *eq = 0;
             c = find_chan(tok);
             if (c == NULL)
             {
-                swprintf_s(err, en, L"Unbekannter Kanal '%ls'", tok);
+                fmt_trunc(err, en, L"Unbekannter Kanal '%.40ls'", tok);
                 return -1;
             }
             if (c->kind == CK_TRIGGER)
@@ -374,7 +384,7 @@ static int parse_step_line(const WCHAR *line, struct macro_step *st, WCHAR *err,
             }
             if (!parse_int(eq + 1, &v) || v < lo || v > hi)
             {
-                swprintf_s(err, en, L"%ls muss %ld bis %ld sein", c->name, lo, hi);
+                fmt_trunc(err, en, L"%ls muss %ld bis %ld sein", c->name, lo, hi);
                 return -1;
             }
             set_value(&st->v, c, v);
@@ -383,7 +393,7 @@ static int parse_step_line(const WCHAR *line, struct macro_step *st, WCHAR *err,
     }
     if (first)
     {
-        swprintf_s(err, en, L"Wartezeit fehlt");
+        fmt_trunc(err, en, L"Wartezeit fehlt");
         return -1;
     }
     return 0;
@@ -399,7 +409,7 @@ static int check_steps(const struct macro_step *s, int n, WCHAR *err, size_t en,
     if (n > MACRO_MAX_STEPS)
     {
         *bad = MACRO_MAX_STEPS;
-        swprintf_s(err, en, L"Mehr als %d Schritte", MACRO_MAX_STEPS);
+        fmt_trunc(err, en, L"Mehr als %d Schritte", MACRO_MAX_STEPS);
         return -1;
     }
     for (i = 0; i < n; i++)
@@ -407,25 +417,25 @@ static int check_steps(const struct macro_step *s, int n, WCHAR *err, size_t en,
         *bad = i;
         if (s[i].delay_ms > MACRO_MAX_DELAY_MS)
         {
-            swprintf_s(err, en, L"Wartezeit ueber %d ms", MACRO_MAX_DELAY_MS);
+            fmt_trunc(err, en, L"Wartezeit ueber %d ms", MACRO_MAX_DELAY_MS);
             return -1;
         }
         total += s[i].delay_ms;
         if (total > MACRO_MAX_TOTAL_MS)
         {
-            swprintf_s(err, en, L"Gesamtdauer ueber %d ms", MACRO_MAX_TOTAL_MS);
+            fmt_trunc(err, en, L"Gesamtdauer ueber %d ms", MACRO_MAX_TOTAL_MS);
             return -1;
         }
         if (s[i].end && i != n - 1)
         {
-            swprintf_s(err, en, L"Schritte nach END");
+            fmt_trunc(err, en, L"Schritte nach END");
             return -1;
         }
     }
     if (n > 0 && !s[n - 1].end)
     {
         *bad = n - 1;
-        swprintf_s(err, en, L"Das Makro endet nicht mit END");
+        fmt_trunc(err, en, L"Das Makro endet nicht mit END");
         return -1;
     }
     return 0;
@@ -585,7 +595,7 @@ static void parse_binding_key(struct key_binding *b, const WCHAR *key, WCHAR *va
         }
         else if (key_combo_parse(val, &k) != 0)
         {
-            diag_err(d, line, L"Ungueltige Tastenkombination '%ls'", val);
+            diag_err(d, line, L"Ungueltige Tastenkombination '%.40ls'", val);
             *err = TRUE;
         }
         else
@@ -643,7 +653,7 @@ static int parse_macro_key(struct macro *m, const WCHAR *key, WCHAR *val, int li
     {
         if (!parse_trigger(val, &m->trigger))
         {
-            diag_err(d, line, L"Unbekannter Ausloeser '%ls'", val);
+            diag_err(d, line, L"Unbekannter Ausloeser '%.40ls'", val);
             *err = TRUE;
         }
     }
@@ -695,7 +705,7 @@ static int parse_macro_key(struct macro *m, const WCHAR *key, WCHAR *val, int li
         }
         else if (key_combo_parse(val, &k) != 0)
         {
-            diag_err(d, line, L"Ungueltige Tastenkombination '%ls'", val);
+            diag_err(d, line, L"Ungueltige Tastenkombination '%.40ls'", val);
             *err = TRUE;
         }
         else
@@ -951,17 +961,17 @@ int config_validate(const struct app_config *c, struct parse_diag *d)
         }
         if (m->jitter_ms > MACRO_JITTER_MAX_MS)
         {
-            diag_err(d, 0, L"Makro '%ls': Zufallsabweichung hoechstens %d ms", m->name, MACRO_JITTER_MAX_MS);
+            diag_err(d, 0, L"Makro '%.40ls': Zufallsabweichung hoechstens %d ms", m->name, MACRO_JITTER_MAX_MS);
             return 1;
         }
         if (!valid_trigger(m->trigger))
         {
-            diag_err(d, 0, L"Makro '%ls': ungueltiger Ausloeser", m->name);
+            diag_err(d, 0, L"Makro '%.40ls': ungueltiger Ausloeser", m->name);
             return 1;
         }
         if (m->step_count < 0 || (m->step_count > 0 && m->steps == NULL))
         {
-            diag_err(d, 0, L"Makro '%ls': ungueltige Schritte", m->name);
+            diag_err(d, 0, L"Makro '%.40ls': ungueltige Schritte", m->name);
             return 1;
         }
         if (m->type == MACRO_CONTROLLER)
@@ -970,15 +980,20 @@ int config_validate(const struct app_config *c, struct parse_diag *d)
             {
                 if (m->enabled)
                 {
-                    diag_err(d, 0, L"Makro '%ls': keine Schritte", m->name);
+                    diag_err(d, 0, L"Makro '%.40ls': keine Schritte", m->name);
                     return 1;
                 }
             }
             else if (check_steps(m->steps, m->step_count, e, _countof(e), &bad) != 0)
             {
-                diag_err(d, 0, L"Makro '%ls', Schritt %d: %ls", m->name, bad + 1, e);
+                diag_err(d, 0, L"Makro '%.40ls', Schritt %d: %ls", m->name, bad + 1, e);
                 return 1;
             }
+        }
+        if (m->type == MACRO_KEYS && m->enabled && m->trigger != 0 && m->keys.vk == 0)
+        {
+            diag_err(d, 0, L"Makro '%.40ls': keine Tastenkombination", m->name);
+            return 1;
         }
         if (!m->enabled || m->trigger == 0)
         {
@@ -988,13 +1003,13 @@ int config_validate(const struct app_config *c, struct parse_diag *d)
         {
             if (c->macros[j].enabled && c->macros[j].trigger == m->trigger)
             {
-                diag_err(d, 0, L"Die Makros '%ls' und '%ls' liegen auf derselben Taste", c->macros[j].name, m->name);
+                diag_err(d, 0, L"Die Makros '%.40ls' und '%.40ls' liegen auf derselben Taste", c->macros[j].name, m->name);
                 return 1;
             }
         }
         if ((m->trigger == STADIA_BUTTON_ASSIST && c->assist.enabled) || (m->trigger == STADIA_BUTTON_CAPTURE && c->capture.enabled))
         {
-            diag_err(d, 0, L"Makro '%ls': die Taste hat schon eine Tastenbindung", m->name);
+            diag_err(d, 0, L"Makro '%.40ls': die Taste hat schon eine Tastenbindung", m->name);
             return 1;
         }
     }
