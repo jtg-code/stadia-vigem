@@ -20,6 +20,7 @@
 static WNDCLASSEX wc;
 static NOTIFYICONDATA nid;
 static HWND window_handle = NULL;
+static HWND dialog_handle = NULL; /* modeless window whose keyboard navigation tray_loop handles */
 static HMENU hmenu = NULL;
 static HANDLE hmutex;
 static HDEVNOTIFY hdevntf;
@@ -179,17 +180,26 @@ int tray_loop(BOOLEAN blocking)
     {
         GetMessage(&msg, NULL, 0, 0);
     }
-    else
+    else if (!PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
     {
-        PeekMessage(&msg, NULL, 0, 0, PM_REMOVE);
+        return 0;
     }
     if (msg.message == WM_QUIT)
     {
         return -1;
     }
+    if (dialog_handle != NULL && IsDialogMessage(dialog_handle, &msg))
+    {
+        return 0;
+    }
     TranslateMessage(&msg);
     DispatchMessage(&msg);
     return 0;
+}
+
+void tray_set_dialog(HWND hwnd)
+{
+    dialog_handle = hwnd;
 }
 
 void tray_update(struct tray *tray)
