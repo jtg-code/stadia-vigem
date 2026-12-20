@@ -35,6 +35,11 @@ jobs:
         shell: pwsh
         run: .\Build.ps1 RELEASE x64 $True
         
+      # Build and run the unit tests (x64)
+      - name: Run tests (x64)
+        shell: pwsh
+        run: .\Build.ps1 RELEASE x64 $True -RunTests
+
       - name: Configure build for x86
         uses: ilammy/msvc-dev-cmd@v1
         with:

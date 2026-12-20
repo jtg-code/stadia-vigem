@@ -34,6 +34,12 @@
 #define STADIA_BUTTON_OPTIONS 0x00001000
 #define STADIA_BUTTON_MENU 0x00002000
 #define STADIA_BUTTON_STADIA_BTN 0x00004000
+#define STADIA_BUTTON_ASSIST 0x00008000  /* byte 2 bit 1 (USB layout; Bluetooth layout unverified) */
+#define STADIA_BUTTON_CAPTURE 0x00010000 /* byte 2 bit 0 (USB layout; Bluetooth layout unverified) */
+
+/* Input report: identifier byte and minimum length accepted by stadia_parse_report. */
+#define STADIA_REPORT_IDENTIFIER 0x03
+#define STADIA_REPORT_MIN_LENGTH 10
 
 struct stadia_state
 {
@@ -70,6 +76,18 @@ struct stadia_controller
 
 void (*stadia_update_callback)(struct stadia_controller *, struct stadia_state *);
 void (*stadia_destroy_callback)(struct stadia_controller *);
+
+/*
+ * Optional hook that sees every raw input report (default NULL), e.g. for --debug-reports.
+ * Called on the input thread of each controller.
+ */
+extern void (*stadia_raw_report_callback)(struct stadia_controller *, const BYTE *report, size_t length);
+
+/*
+ * Parses an input report into out. Pure function: returns FALSE (and leaves out untouched)
+ * when the report is shorter than STADIA_REPORT_MIN_LENGTH or its identifier is not 0x03.
+ */
+BOOL stadia_parse_report(const BYTE *report, size_t length, struct stadia_state *out);
 
 struct stadia_controller *stadia_controller_create(struct hid_device *device);
 void stadia_controller_set_vibration(struct stadia_controller *controller, BYTE small_motor, BYTE big_motor);

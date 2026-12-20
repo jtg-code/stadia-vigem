@@ -12,7 +12,9 @@
 
 #include "tray.h"
 #include "hid.h"
+#include "pad.h"
 #include "stadia.h"
+#include "ui.h"
 
 #ifndef _DEBUG
 #pragma comment(linker, "/SUBSYSTEM:windows /ENTRY:mainCRTStartup")
@@ -34,6 +36,9 @@ static struct active_device *active_devices[MAX_ACTIVE_DEVICE_COUNT];
 static SRWLOCK active_devices_lock = SRWLOCK_INIT;
 static PVIGEM_CLIENT vigem_client;
 static BOOL vigem_connected = FALSE;
+static BOOL option_no_devices = FALSE;
+static BOOL option_settings = FALSE;
+static BOOL option_debug_reports = FALSE;
 
 static struct tray_menu tray_menu_device_count;
 
@@ -42,9 +47,11 @@ static void stadia_controller_update_cb(struct stadia_controller *controller, st
 static void stadia_controller_stop_cb(struct stadia_controller *controller);
 static void CALLBACK x360_notification_cb(PVIGEM_CLIENT client, PVIGEM_TARGET target, UCHAR large_motor,
                                           UCHAR small_motor, UCHAR led_number, LPVOID user_data);
+static void settings_cb(struct tray_menu *item);
 static void refresh_cb(struct tray_menu *item);
 static void quit_cb(struct tray_menu *item);
 
+static const struct tray_menu tray_menu_settings = {.text = TEXT("Einstellungen\u2026"), .cb = settings_cb};
 static const struct tray_menu tray_menu_refresh = {.text = TEXT("Refresh"), .cb = refresh_cb};
 static const struct tray_menu tray_menu_quit = {.text = TEXT("Quit"), .cb = quit_cb};
 static const struct tray_menu tray_menu_separator = {.text = TEXT("-")};
@@ -55,25 +62,11 @@ static struct tray tray =
         .tip = TEXT("Stadia Controller"),
         .menu = NULL};
 
-SHORT FORCEINLINE _map_byte_to_short(BYTE value, BOOL inverted)
-{
-    CHAR centered = value - 128;
-    if (centered < -127)
-    {
-        centered = -127;
-    }
-    if (inverted)
-    {
-        centered = -centered;
-    }
-    return (SHORT)(32767 * centered / 127);
-}
-
 static void rebuild_tray_menu()
 {
     struct tray_menu *prev_menu = tray.menu;
     
-    struct tray_menu *new_menu = (struct tray_menu *)malloc(5 * sizeof(struct tray_menu));
+    struct tray_menu *new_menu = (struct tray_menu *)malloc(6 * sizeof(struct tray_menu));
     int index = 0;
 
     AcquireSRWLockShared(&active_devices_lock);
@@ -90,6 +83,7 @@ static void rebuild_tray_menu()
 
     new_menu[index++] = tray_menu_device_count;
     new_menu[index++] = tray_menu_separator;
+    new_menu[index++] = tray_menu_settings;
     new_menu[index++] = tray_menu_refresh;
     new_menu[index++] = tray_menu_quit;
     new_menu[index++] = tray_menu_terminator;
@@ -280,6 +274,17 @@ static void device_change_cb(UINT op, LPTSTR path)
     refresh_devices();
 }
 
+static void pad_to_xusb(const struct pad_state *pad, XUSB_REPORT *report)
+{
+    report->wButtons = pad->buttons;
+    report->bLeftTrigger = pad->lt;
+    report->bRightTrigger = pad->rt;
+    report->sThumbLX = pad->lx;
+    report->sThumbLY = pad->ly;
+    report->sThumbRX = pad->rx;
+    report->sThumbRY = pad->ry;
+}
+
 static void stadia_controller_update_cb(struct stadia_controller *controller, struct stadia_state *state)
 {
     struct active_device *active_device = NULL;
@@ -301,28 +306,9 @@ static void stadia_controller_update_cb(struct stadia_controller *controller, st
 
     if (vigem_connected)
     {
-        active_device->tgt_report.wButtons = 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_UP) != 0 ? XUSB_GAMEPAD_DPAD_UP : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_DOWN) != 0 ? XUSB_GAMEPAD_DPAD_DOWN : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_LEFT) != 0 ? XUSB_GAMEPAD_DPAD_LEFT : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_RIGHT) != 0 ? XUSB_GAMEPAD_DPAD_RIGHT : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_MENU) != 0 ? XUSB_GAMEPAD_START : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_OPTIONS) != 0 ? XUSB_GAMEPAD_BACK : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_LS) != 0 ? XUSB_GAMEPAD_LEFT_THUMB : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_RS) != 0 ? XUSB_GAMEPAD_RIGHT_THUMB : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_LB) != 0 ? XUSB_GAMEPAD_LEFT_SHOULDER : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_RB) != 0 ? XUSB_GAMEPAD_RIGHT_SHOULDER : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_A) != 0 ? XUSB_GAMEPAD_A : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_B) != 0 ? XUSB_GAMEPAD_B : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_X) != 0 ? XUSB_GAMEPAD_X : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_Y) != 0 ? XUSB_GAMEPAD_Y : 0;
-        active_device->tgt_report.wButtons |= (state->buttons & STADIA_BUTTON_STADIA_BTN) != 0 ? XUSB_GAMEPAD_GUIDE : 0;
-        active_device->tgt_report.bLeftTrigger = state->left_trigger;
-        active_device->tgt_report.bRightTrigger = state->right_trigger;
-        active_device->tgt_report.sThumbLX = _map_byte_to_short(state->left_stick_x, FALSE);
-        active_device->tgt_report.sThumbLY = _map_byte_to_short(state->left_stick_y, TRUE);
-        active_device->tgt_report.sThumbRX = _map_byte_to_short(state->right_stick_x, FALSE);
-        active_device->tgt_report.sThumbRY = _map_byte_to_short(state->right_stick_y, TRUE);
+        struct pad_state pad;
+        pad_from_stadia(state, 0, &pad);
+        pad_to_xusb(&pad, &active_device->tgt_report);
         vigem_target_x360_update(vigem_client, active_device->tgt_device, active_device->tgt_report);
     }
 }
@@ -344,6 +330,12 @@ static void CALLBACK x360_notification_cb(PVIGEM_CLIENT client, PVIGEM_TARGET ta
     stadia_controller_set_vibration(active_device->controller, small_motor, large_motor);
 }
 
+static void settings_cb(struct tray_menu *item)
+{
+    (void)item;
+    ui_settings_show();
+}
+
 static void refresh_cb(struct tray_menu *item)
 {
     (void)item;
@@ -358,8 +350,60 @@ static void quit_cb(struct tray_menu *item)
     tray_exit();
 }
 
-INT main()
+/*
+ * --debug-reports: prints bytes 1-3 of an input report in hex whenever they change.
+ * Called from the input thread of each controller.
+ */
+static void debug_report_cb(struct stadia_controller *controller, const BYTE *report, size_t length)
 {
+    static BYTE previous[3] = {0xFF, 0xFF, 0xFF};
+
+    (void)controller;
+
+    if (length < 4 || memcmp(previous, report + 1, sizeof(previous)) == 0)
+    {
+        return;
+    }
+
+    memcpy(previous, report + 1, sizeof(previous));
+    printf("report: %02X %02X %02X (length %u)\n", report[1], report[2], report[3], (unsigned)length);
+    fflush(stdout);
+}
+
+static void parse_arguments(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "--settings") == 0)
+        {
+            option_settings = TRUE;
+        }
+        else if (strcmp(argv[i], "--no-devices") == 0)
+        {
+            option_no_devices = TRUE;
+        }
+        else if (strcmp(argv[i], "--debug-reports") == 0)
+        {
+            option_debug_reports = TRUE;
+        }
+    }
+}
+
+INT main(int argc, char **argv)
+{
+    parse_arguments(argc, argv);
+
+    if (option_debug_reports)
+    {
+        // The program is a GUI application, so a console has to be created explicitly.
+        if (AllocConsole())
+        {
+            FILE *console;
+            freopen_s(&console, "CONOUT$", "w", stdout);
+        }
+        stadia_raw_report_callback = debug_report_cb;
+    }
+
     rebuild_tray_menu();
     if (tray_init(&tray) < 0)
     {
@@ -391,8 +435,16 @@ INT main()
     stadia_update_callback = stadia_controller_update_cb;
     stadia_destroy_callback = stadia_controller_stop_cb;
 
-    refresh_devices();
-    tray_register_device_notification(hid_get_class(), device_change_cb);
+    if (!option_no_devices)
+    {
+        refresh_devices();
+        tray_register_device_notification(hid_get_class(), device_change_cb);
+    }
+
+    if (option_settings)
+    {
+        ui_settings_show();
+    }
 
     while (tray_loop(TRUE) == 0)
     {

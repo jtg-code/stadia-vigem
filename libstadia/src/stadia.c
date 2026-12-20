@@ -35,6 +35,48 @@ static const DWORD dpad_map[8] =
 
 static int last_error = 0;
 
+void (*stadia_raw_report_callback)(struct stadia_controller *, const BYTE *report, size_t length) = NULL;
+
+BOOL stadia_parse_report(const BYTE *report, size_t length, struct stadia_state *out)
+{
+    if (report == NULL || out == NULL || length < STADIA_REPORT_MIN_LENGTH || report[0] != STADIA_REPORT_IDENTIFIER)
+    {
+        return FALSE;
+    }
+
+    DWORD buttons = STADIA_BUTTON_NONE;
+
+    buttons |= report[1] < 8 ? dpad_map[report[1]] : 0;
+
+    buttons |= (report[2] & (1 << 7)) != 0 ? STADIA_BUTTON_RS : 0;
+    buttons |= (report[2] & (1 << 6)) != 0 ? STADIA_BUTTON_OPTIONS : 0;
+    buttons |= (report[2] & (1 << 5)) != 0 ? STADIA_BUTTON_MENU : 0;
+    buttons |= (report[2] & (1 << 4)) != 0 ? STADIA_BUTTON_STADIA_BTN : 0;
+    buttons |= (report[2] & (1 << 1)) != 0 ? STADIA_BUTTON_ASSIST : 0;
+    buttons |= (report[2] & (1 << 0)) != 0 ? STADIA_BUTTON_CAPTURE : 0;
+
+    buttons |= (report[3] & (1 << 6)) != 0 ? STADIA_BUTTON_A : 0;
+    buttons |= (report[3] & (1 << 5)) != 0 ? STADIA_BUTTON_B : 0;
+    buttons |= (report[3] & (1 << 4)) != 0 ? STADIA_BUTTON_X : 0;
+    buttons |= (report[3] & (1 << 3)) != 0 ? STADIA_BUTTON_Y : 0;
+    buttons |= (report[3] & (1 << 2)) != 0 ? STADIA_BUTTON_LB : 0;
+    buttons |= (report[3] & (1 << 1)) != 0 ? STADIA_BUTTON_RB : 0;
+    buttons |= (report[3] & (1 << 0)) != 0 ? STADIA_BUTTON_LS : 0;
+
+    out->buttons = buttons;
+
+    out->left_stick_x = report[4];
+    out->left_stick_y = report[5];
+
+    out->right_stick_x = report[6];
+    out->right_stick_y = report[7];
+
+    out->left_trigger = report[8];
+    out->right_trigger = report[9];
+
+    return TRUE;
+}
+
 static DWORD WINAPI _stadia_input_thread(LPVOID lparam)
 {
     struct stadia_controller *controller = (struct stadia_controller *)lparam;
@@ -50,40 +92,20 @@ static DWORD WINAPI _stadia_input_thread(LPVOID lparam)
             break;
         }
 
-        // check packet header
-        if (controller->device->input_buffer[0] != 0x03)
+        if (stadia_raw_report_callback != NULL)
+        {
+            stadia_raw_report_callback(controller, controller->device->input_buffer, (size_t)bytes_read);
+        }
+
+        // check packet header and length
+        struct stadia_state parsed;
+        if (!stadia_parse_report(controller->device->input_buffer, (size_t)bytes_read, &parsed))
         {
             continue;
         }
 
         AcquireSRWLockExclusive(&controller->state_lock);
-
-        controller->state.buttons = STADIA_BUTTON_NONE;
-
-        controller->state.buttons |= controller->device->input_buffer[1] < 8 ? dpad_map[controller->device->input_buffer[1]] : 0;
-
-        controller->state.buttons |= (controller->device->input_buffer[2] & (1 << 7)) != 0 ? STADIA_BUTTON_RS : 0;
-        controller->state.buttons |= (controller->device->input_buffer[2] & (1 << 6)) != 0 ? STADIA_BUTTON_OPTIONS : 0;
-        controller->state.buttons |= (controller->device->input_buffer[2] & (1 << 5)) != 0 ? STADIA_BUTTON_MENU : 0;
-        controller->state.buttons |= (controller->device->input_buffer[2] & (1 << 4)) != 0 ? STADIA_BUTTON_STADIA_BTN : 0;
-
-        controller->state.buttons |= (controller->device->input_buffer[3] & (1 << 6)) != 0 ? STADIA_BUTTON_A : 0;
-        controller->state.buttons |= (controller->device->input_buffer[3] & (1 << 5)) != 0 ? STADIA_BUTTON_B : 0;
-        controller->state.buttons |= (controller->device->input_buffer[3] & (1 << 4)) != 0 ? STADIA_BUTTON_X : 0;
-        controller->state.buttons |= (controller->device->input_buffer[3] & (1 << 3)) != 0 ? STADIA_BUTTON_Y : 0;
-        controller->state.buttons |= (controller->device->input_buffer[3] & (1 << 2)) != 0 ? STADIA_BUTTON_LB : 0;
-        controller->state.buttons |= (controller->device->input_buffer[3] & (1 << 1)) != 0 ? STADIA_BUTTON_RB : 0;
-        controller->state.buttons |= (controller->device->input_buffer[3] & (1 << 0)) != 0 ? STADIA_BUTTON_LS : 0;
-
-        controller->state.left_stick_x = controller->device->input_buffer[4];
-        controller->state.left_stick_y = controller->device->input_buffer[5];
-
-        controller->state.right_stick_x = controller->device->input_buffer[6];
-        controller->state.right_stick_y = controller->device->input_buffer[7];
-
-        controller->state.left_trigger = controller->device->input_buffer[8];
-        controller->state.right_trigger = controller->device->input_buffer[9];
-
+        controller->state = parsed;
         ReleaseSRWLockExclusive(&controller->state_lock);
 
         stadia_update_callback(controller, &controller->state);

@@ -2,12 +2,28 @@
 param (
     [Parameter()][ValidateSet("DEBUG", "RELEASE")][string]$Configuration = "DEBUG",
     [Parameter()][ValidateSet("x86", "x64")][string]$Architecture = "x86",
-    [Parameter()][bool]$SkipBuildToolsSetup = $false
+    [Parameter()][bool]$SkipBuildToolsSetup = $false,
+    [Parameter()][switch]$RunTests
 )
 
 $script:CommonFlags = @("/Zi", "/W4", "/EHsc", "/DWIN32", "/D_UNICODE", "/DUNICODE")
 $script:DebugFlags = @( "/Od" )
 $script:ReleaseFlags = @("/GL", "/O2")
+
+# Runs a native tool and aborts the whole build with exit code 1 when it fails.
+function Invoke-Native {
+    param (
+        [string]$File,
+        [string[]]$Arguments
+    )
+
+    & $File @Arguments
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "*** ${File} failed with exit code $LASTEXITCODE ***"
+        exit 1
+    }
+}
 
 function Import-Prerequisites {
 
@@ -61,8 +77,8 @@ function Invoke-Build-libstadia {
 
     $StopWatch.Start()
 
-    & "cl.exe" /c $Flags $CommonFlags /Ilibstadia/include /Foobj/libstadia/ libstadia/src/*.c
-    & "lib.exe" /out:bin/$OutputName obj/libstadia/*.obj 
+    Invoke-Native "cl.exe" (@("/c") + $Flags + $CommonFlags + @("/Ilibstadia/include", "/Foobj/libstadia/", "libstadia/src/*.c"))
+    Invoke-Native "lib.exe" @("/out:bin/$OutputName", "obj/libstadia/*.obj")
 
     $StopWatch.Stop()
 
@@ -85,7 +101,7 @@ function Invoke-Build-Stadia-Tester {
 
     $StopWatch.Start()
 
-    & "cl.exe" $Flags $CommonFlags /Ilibstadia/include /Foobj/stadia-tester/ /Febin/$OutputName stadia-tester/src/*.c User32.lib
+    Invoke-Native "cl.exe" ($Flags + $CommonFlags + @("/Ilibstadia/include", "/Foobj/stadia-tester/", "/Febin/$OutputName", "stadia-tester/src/*.c", "User32.lib"))
 
     $StopWatch.Stop()
 
@@ -109,13 +125,74 @@ function Invoke-Build-Stadia-ViGEm {
 
     $StopWatch.Start()
 
-    & "rc.exe" /foobj/stadia-vigem/stadia-vigem.res stadia-vigem/res/res.rc
-    & "cl.exe" $Flags $CommonFlags /Ilibstadia/include /IViGEmClient/include /Istadia-vigem/include /Foobj/stadia-vigem/ /Febin/$OutputName ViGEmClient/src/*.cpp obj/stadia-vigem/stadia-vigem.res stadia-vigem/src/*.c $LibraryPath
+    Invoke-Native "rc.exe" @("/foobj/stadia-vigem/stadia-vigem.res", "stadia-vigem/res/res.rc")
+    Invoke-Native "cl.exe" ($Flags + $CommonFlags + @("/Ilibstadia/include", "/IViGEmClient/include", "/Istadia-vigem/include", "/Foobj/stadia-vigem/", "/Febin/$OutputName", "ViGEmClient/src/*.cpp", "obj/stadia-vigem/stadia-vigem.res", "stadia-vigem/core/*.c", "stadia-vigem/src/*.c", $LibraryPath))
 
     $StopWatch.Stop()
 
     Write-Host
     Write-Host "*** ${OutputName}: Build finished in $($StopWatch.Elapsed) ***"
+}
+
+# Builds one test executable per tests/test_*.c into bin/tests/. Each test links
+# stadia-vigem/core/*.c and libstadia. Extra sources can be requested in the
+# first line of a test file: "// LINK: <file> <file> ..." (paths relative to the repo).
+function Invoke-Build-Tests {
+    param (
+        $Architecture
+    )
+
+    $Flags = If ($Configuration -eq "DEBUG") {$script:DebugFlags} else {$script:ReleaseFlags}
+    $LibraryPath = "bin/libstadia-$Architecture.lib"
+
+    New-Item -Path "bin/tests" -ItemType Directory -Force > $null
+
+    $TestFiles = @(Get-ChildItem -Path "tests" -Filter "test_*.c" -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)
+
+    if ($TestFiles.Count -eq 0) {
+        Write-Host "*** No tests found in tests/ ***"
+        return
+    }
+
+    foreach ($TestFile in $TestFiles) {
+        $Name = $TestFile.BaseName
+        $OutputName = "$Name-$Architecture.exe"
+        $ObjDir = "obj/tests/$Name-$Architecture"
+        New-Item -Path $ObjDir -ItemType Directory -Force > $null
+
+        $Extra = @()
+        $FirstLine = Get-Content -Path $TestFile.FullName -TotalCount 1
+        if ($FirstLine -match '^//\s*LINK:\s*(.+)$') {
+            $Extra = @($Matches[1].Trim() -split '\s+')
+        }
+
+        Write-Host "*** ${OutputName}: Build started ***"
+        Invoke-Native "cl.exe" ($Flags + $CommonFlags + @("/Ilibstadia/include", "/IViGEmClient/include", "/Istadia-vigem/include", "/Itests", "/Fo$ObjDir/", "/Febin/tests/$OutputName", "tests/$($TestFile.Name)", "stadia-vigem/core/*.c") + $Extra + @($LibraryPath))
+    }
+}
+
+# Runs every test executable of the given architecture. Exits with 1 on any failure.
+function Invoke-Run-Tests {
+    param (
+        $Architecture
+    )
+
+    $Executables = @(Get-ChildItem -Path "bin/tests" -Filter "test_*-$Architecture.exe" -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)
+    $Failed = 0
+
+    foreach ($Executable in $Executables) {
+        & $Executable.FullName
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "*** $($Executable.Name) FAILED (exit code $LASTEXITCODE) ***"
+            $Failed++
+        }
+    }
+
+    Write-Host "-- Tests: $($Executables.Count - $Failed) passed, $Failed failed --"
+
+    if ($Failed -ne 0) {
+        exit 1
+    }
 }
 
 # Entry
@@ -135,6 +212,10 @@ if ($Architecture -eq "x86" -Or $Architecture -eq "ALL") {
     Invoke-Build-libstadia -Architecture "x86"
     Invoke-Build-Stadia-Tester -Architecture "x86"
     Invoke-Build-Stadia-ViGEm -Architecture "x86"
+    if ($RunTests) {
+        Invoke-Build-Tests -Architecture "x86"
+        Invoke-Run-Tests -Architecture "x86"
+    }
 }
 
 if ($Architecture -eq "x64" -Or $Architecture -eq "ALL") {
@@ -142,6 +223,10 @@ if ($Architecture -eq "x64" -Or $Architecture -eq "ALL") {
     Invoke-Build-libstadia -Architecture "x64"
     #Invoke-Build-Stadia-Tester -Architecture "x64"
     Invoke-Build-Stadia-ViGEm -Architecture "x64"
+    if ($RunTests) {
+        Invoke-Build-Tests -Architecture "x64"
+        Invoke-Run-Tests -Architecture "x64"
+    }
 }
 
 Write-Host "-- Build completed. --"
