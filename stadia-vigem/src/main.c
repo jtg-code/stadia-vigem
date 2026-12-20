@@ -11,8 +11,10 @@
 #include <ViGEm/Client.h>
 
 #include "tray.h"
+#include "config_store.h"
 #include "hid.h"
 #include "pad.h"
+#include "runtime.h"
 #include "stadia.h"
 #include "ui.h"
 
@@ -27,8 +29,7 @@ struct active_device
 {
     struct hid_device *src_device;
     struct stadia_controller *controller;
-    PVIGEM_TARGET tgt_device;
-    XUSB_REPORT tgt_report;
+    PVIGEM_TARGET tgt_device; /* NULL without ViGEmBus */
 };
 
 static int active_device_count = 0;
@@ -135,7 +136,8 @@ static BOOL add_device(LPTSTR path)
         return FALSE;
     }
 
-    struct active_device *active_device = (struct active_device *)malloc(sizeof(struct active_device));
+    // calloc: tgt_device stays NULL without ViGEmBus (publish_cb checks it)
+    struct active_device *active_device = (struct active_device *)calloc(1, sizeof(struct active_device));
     active_device->src_device = device;
     active_device->controller = controller;
 
@@ -143,12 +145,12 @@ static BOOL add_device(LPTSTR path)
     {
         active_device->tgt_device = vigem_target_x360_alloc();
         vigem_target_add(vigem_client, active_device->tgt_device);
-        XUSB_REPORT_INIT(&active_device->tgt_report);
         vigem_target_x360_register_notification(vigem_client, active_device->tgt_device, x360_notification_cb,
                                                 (LPVOID)active_device);
     }
 
     AcquireSRWLockExclusive(&active_devices_lock);
+    rt_device_add(active_device); /* macros and key bindings also work without ViGEmBus */
     active_devices[active_device_count++] = active_device;
     ReleaseSRWLockExclusive(&active_devices_lock);
 
@@ -174,6 +176,9 @@ static BOOL remove_device(struct stadia_controller *controller)
     {
         if (active_devices[i]->controller == controller)
         {
+            // No publish for this device after this call; held key combos are released.
+            rt_device_remove(active_devices[i]);
+
             hid_close_device(active_devices[i]->src_device);
             hid_free_device(active_devices[i]->src_device);
 
@@ -285,32 +290,38 @@ static void pad_to_xusb(const struct pad_state *pad, XUSB_REPORT *report)
     report->sThumbRY = pad->ry;
 }
 
+/*
+ * Runtime publish callback (input thread, timer thread or UI thread, slot lock held): sends the
+ * composed pad state of one device to its virtual X360 pad. Takes no lock of its own.
+ */
+static void publish_cb(void *ctx, const struct pad_state *pad)
+{
+    struct active_device *active_device = (struct active_device *)ctx;
+    XUSB_REPORT report;
+
+    if (!vigem_connected || active_device->tgt_device == NULL)
+    {
+        return;
+    }
+    XUSB_REPORT_INIT(&report);
+    pad_to_xusb(pad, &report);
+    vigem_target_x360_update(vigem_client, active_device->tgt_device, report);
+}
+
 static void stadia_controller_update_cb(struct stadia_controller *controller, struct stadia_state *state)
 {
-    struct active_device *active_device = NULL;
+    // The shared lock is held until the runtime has published, so remove_device cannot free the
+    // device in between (lock order: active_devices_lock, then the runtime's locks).
     AcquireSRWLockShared(&active_devices_lock);
     for (int i = 0; i < active_device_count; i++)
     {
         if (active_devices[i]->controller == controller)
         {
-            active_device = active_devices[i];
+            rt_on_input(active_devices[i], state);
             break;
         }
     }
     ReleaseSRWLockShared(&active_devices_lock);
-
-    if (active_device == NULL)
-    {
-        return;
-    }
-
-    if (vigem_connected)
-    {
-        struct pad_state pad;
-        pad_from_stadia(state, 0, &pad);
-        pad_to_xusb(&pad, &active_device->tgt_report);
-        vigem_target_x360_update(vigem_client, active_device->tgt_device, active_device->tgt_report);
-    }
 }
 
 static void stadia_controller_stop_cb(struct stadia_controller *controller)
@@ -368,6 +379,29 @@ static void debug_report_cb(struct stadia_controller *controller, const BYTE *re
     memcpy(previous, report + 1, sizeof(previous));
     printf("report: %02X %02X %02X (length %u)\n", report[1], report[2], report[3], (unsigned)length);
     fflush(stdout);
+}
+
+/* Loads settings.ini (or defaults) and activates it; problems are shown as a tray warning. */
+static void load_settings(void)
+{
+    struct app_config config;
+    WCHAR warn[200] = L"";
+
+    if (config_store_load(&config, warn, _countof(warn)) != 0)
+    {
+        tray_show_notification(NT_TRAY_ERROR, TEXT("Stadia-ViGEm Einstellungen"),
+                               TEXT("Die Einstellungen konnten nicht geladen werden (kein Speicher)."));
+        return;
+    }
+    if (rt_apply_config(&config) != 0)
+    {
+        wcscpy_s(warn, _countof(warn), L"Die Einstellungen konnten nicht aktiviert werden (kein Speicher).");
+    }
+    config_free(&config);
+    if (warn[0] != L'\0')
+    {
+        tray_show_notification(NT_TRAY_WARNING, TEXT("Stadia-ViGEm Einstellungen"), warn);
+    }
 }
 
 static void parse_arguments(int argc, char **argv)
@@ -432,6 +466,13 @@ INT main(int argc, char **argv)
         vigem_connected = TRUE;
     }
 
+    if (rt_init(publish_cb, keys_send) != 0)
+    {
+        tray_show_notification(NT_TRAY_ERROR, TEXT("Stadia-ViGEm"),
+                               TEXT("Der Makro-Zeitgeber konnte nicht gestartet werden."));
+    }
+    load_settings();
+
     stadia_update_callback = stadia_controller_update_cb;
     stadia_destroy_callback = stadia_controller_stop_cb;
 
@@ -454,6 +495,7 @@ INT main(int argc, char **argv)
     AcquireSRWLockExclusive(&active_devices_lock);
     for (INT i = 0; i < active_device_count; i++)
     {
+        rt_device_remove(active_devices[i]); // releases held key combos
         hid_close_device(active_devices[i]->src_device);
         hid_free_device(active_devices[i]->src_device);
         if (vigem_connected)
@@ -466,6 +508,7 @@ INT main(int argc, char **argv)
     }
     active_device_count = 0;
     ReleaseSRWLockExclusive(&active_devices_lock);
+    rt_shutdown();
     if (vigem_connected)
     {
         vigem_disconnect(vigem_client);
