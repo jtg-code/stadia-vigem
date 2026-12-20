@@ -209,7 +209,7 @@ static void stop_recording(struct keys_page *p)
     {
         int g = p->recording;
         p->recording = -1;
-        ui_hotkey_stop();
+        ui_hotkey_stop_for(GetParent(p->group_ctl[g][ID_G_RECORD]));
         SetWindowText(p->group_ctl[g][ID_G_RECORD], record_label(g, FALSE));
         show_binding(p, g);
     }
@@ -528,7 +528,7 @@ static LRESULT CALLBACK keys_page_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
     case WM_DESTROY:
         if (p != NULL && p->recording >= 0)
         {
-            ui_hotkey_stop();
+            ui_hotkey_stop_for(hwnd);
         }
         return 0;
     case WM_NCDESTROY:

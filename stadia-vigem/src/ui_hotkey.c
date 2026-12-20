@@ -201,7 +201,12 @@ BOOL ui_hotkey_start(HWND notify)
 {
     if (recording)
     {
-        return FALSE;
+        if (notify_window == notify)
+        {
+            return FALSE;
+        }
+        /* Another window starts: the earlier recording ends as cancelled, so its owner resets its UI. */
+        finish(UI_HOTKEY_CANCELLED, 0, 0);
     }
     release_hook(); /* ends a drain period of an earlier recording */
 
@@ -227,9 +232,22 @@ void ui_hotkey_stop(void)
     release_hook();
 }
 
+void ui_hotkey_stop_for(HWND notify)
+{
+    if (notify_window == notify)
+    {
+        release_hook();
+    }
+}
+
 BOOL ui_hotkey_active(void)
 {
     return recording;
+}
+
+BOOL ui_hotkey_owned_by(HWND notify)
+{
+    return recording && notify_window == notify;
 }
 
 static void append_text(WCHAR *buf, size_t n, const WCHAR *text)

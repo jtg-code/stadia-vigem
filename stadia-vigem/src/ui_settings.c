@@ -230,6 +230,14 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
         return 0;
     case WM_DESTROY:
         ui_hotkey_stop();
+        {
+            /* A recording of the macro editor must not outlive the window: it pauses the engines. */
+            const struct app_api *api = app_api_get();
+            if (api != NULL && api->rec_status(NULL, NULL) >= 0)
+            {
+                api->rec_stop(NULL);
+            }
+        }
         tray_set_dialog(NULL);
         settings_hwnd = NULL;
         tab_hwnd = NULL;

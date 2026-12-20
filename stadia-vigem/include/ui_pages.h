@@ -36,6 +36,13 @@ HFONT ui_font(void);   /* dialog font of the settings window (not owned by the c
 BOOL ui_hotkey_start(HWND notify);
 void ui_hotkey_stop(void); /* cancels silently, no message */
 BOOL ui_hotkey_active(void);
+/*
+ * There is one recording at a time. A start from another notify window ends the running one as
+ * UI_HOTKEY_CANCELLED (posted to its window), then takes over. The owner-aware calls leave a
+ * recording of another window alone: ui_hotkey_stop_for cancels silently only if notify owns it.
+ */
+void ui_hotkey_stop_for(HWND notify);
+BOOL ui_hotkey_owned_by(HWND notify);
 /* Display text such as "Strg+Umschalt+F13", "(keine)" for an empty combination. */
 void ui_hotkey_format(const struct key_combo *k, WCHAR *buf, size_t n);
 void ui_hotkey_key_name(BYTE vk, WCHAR *buf, size_t n); /* name of a single key, e.g. "F13" */

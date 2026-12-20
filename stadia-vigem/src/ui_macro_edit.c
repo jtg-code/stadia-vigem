@@ -660,7 +660,7 @@ static void on_command(struct editor *ed, int id, int code)
     case ID_TYPE:
         if (code == CBN_SELCHANGE)
         {
-            ui_hotkey_stop();
+            ui_hotkey_stop_for(ed->hwnd);
             apply_type_layout(ed);
             refresh_state(ed, FALSE);
         }
@@ -719,9 +719,9 @@ static void on_command(struct editor *ed, int id, int code)
     case ID_KEYS_REC:
         if (code == BN_CLICKED)
         {
-            if (ui_hotkey_active())
+            if (ui_hotkey_owned_by(ed->hwnd))
             {
-                ui_hotkey_stop();
+                ui_hotkey_stop_for(ed->hwnd);
                 SetWindowText(ed->keys_rec, TEXT("Aufnehmen"));
                 show_keys(ed);
             }
@@ -739,7 +739,7 @@ static void on_command(struct editor *ed, int id, int code)
     case ID_KEYS_CLEAR:
         if (code == BN_CLICKED)
         {
-            ui_hotkey_stop();
+            ui_hotkey_stop_for(ed->hwnd);
             SetWindowText(ed->keys_rec, TEXT("Aufnehmen"));
             memset(&ed->keys, 0, sizeof(ed->keys));
             show_keys(ed);
@@ -931,7 +931,14 @@ static LRESULT CALLBACK edit_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
         }
         return 0;
     case WM_DESTROY:
-        ui_hotkey_stop();
+        ui_hotkey_stop_for(hwnd);
+        if (ed != NULL)
+        {
+            /* Destroyed from outside (the owner closes) while recording: end the recording, so the
+               paused engines run again, and release the modal loop. */
+            rec_end(ed, FALSE);
+            ed->done = TRUE;
+        }
         KillTimer(hwnd, TIMER_REC);
         return 0;
     case WM_NCDESTROY:
@@ -1086,7 +1093,10 @@ BOOL ui_macro_edit(HWND owner, const struct app_api *api, const struct app_confi
         EnableWindow(owner, TRUE); /* before the editor goes away, so the owner gets the activation back */
     }
     accepted = ed->accepted;
-    DestroyWindow(ed->hwnd);
+    if (IsWindow(ed->hwnd))
+    {
+        DestroyWindow(ed->hwnd);
+    }
     free(ed);
     return accepted;
 }
