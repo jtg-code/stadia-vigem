@@ -216,7 +216,10 @@ static void refresh_devices()
     struct hid_device_info *cur;
     BOOL found = FALSE;
 
-    // remove missing devices
+    // remove missing devices: only ask their controllers to stop. stadia_controller_destroy neither
+    // blocks nor calls back, so holding the lock is fine, and the lock keeps the pointer valid: the
+    // input thread frees a controller only after stadia_controller_stop_cb -> remove_device took
+    // the lock exclusively. That teardown runs outside this lock and removes the device.
     AcquireSRWLockShared(&active_devices_lock);
 
     for (int i = 0; i < active_device_count; i++)
