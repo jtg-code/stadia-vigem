@@ -173,6 +173,9 @@ function Invoke-Build-Tests {
 }
 
 # Runs every test executable of the given architecture. Exits with 1 on any failure.
+# A test that runs longer than $TestTimeoutSeconds (e.g. a deadlock) is killed and counts as failed.
+$script:TestTimeoutSeconds = 120
+
 function Invoke-Run-Tests {
     param (
         $Architecture
@@ -182,9 +185,27 @@ function Invoke-Run-Tests {
     $Failed = 0
 
     foreach ($Executable in $Executables) {
-        & $Executable.FullName
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "*** $($Executable.Name) FAILED (exit code $LASTEXITCODE) ***"
+        $StartInfo = New-Object -TypeName System.Diagnostics.ProcessStartInfo
+        $StartInfo.FileName = $Executable.FullName
+        $StartInfo.UseShellExecute = $false
+        $StartInfo.RedirectStandardOutput = $true
+        $StartInfo.RedirectStandardError = $true
+        $Process = [System.Diagnostics.Process]::Start($StartInfo)
+        $StdOut = $Process.StandardOutput.ReadToEndAsync()
+        $StdErr = $Process.StandardError.ReadToEndAsync()
+        $Finished = $Process.WaitForExit($script:TestTimeoutSeconds * 1000)
+        if (-not $Finished) {
+            $Process.Kill()
+            $Process.WaitForExit()
+        }
+        Write-Host -NoNewline $StdOut.Result
+        Write-Host -NoNewline $StdErr.Result
+
+        if (-not $Finished) {
+            Write-Host "*** $($Executable.Name) FAILED (killed after $($script:TestTimeoutSeconds) s) ***"
+            $Failed++
+        } elseif ($Process.ExitCode -ne 0) {
+            Write-Host "*** $($Executable.Name) FAILED (exit code $($Process.ExitCode)) ***"
             $Failed++
         }
     }

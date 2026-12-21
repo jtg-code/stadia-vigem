@@ -9,6 +9,8 @@
 
 #define STADIA_ERROR_VIBRATION_INIT_FAILURE 0x1
 #define STADIA_ERROR_THREAD_CREATE_FAILURE 0x2
+#define STADIA_ERROR_RESOURCE_FAILURE 0x3
+#define STADIA_ERROR_THREAD_JOIN_FAILURE 0x4
 
 #define STADIA_USB_HW_VENDOR_ID 0x18D1
 #define STADIA_USB_HW_PRODUCT_ID 0x9400
@@ -62,7 +64,8 @@ struct stadia_controller
     SRWLOCK state_lock;
     struct stadia_state state;
 
-    BOOL active;
+    volatile BOOL active; /* FALSE once the controller is asked to stop */
+    BOOL started;         /* both threads run; from then on the input thread owns the teardown */
     HANDLE stopping_event;
     HANDLE output_event;
 
@@ -89,6 +92,19 @@ extern void (*stadia_raw_report_callback)(struct stadia_controller *, const BYTE
  */
 BOOL stadia_parse_report(const BYTE *report, size_t length, struct stadia_state *out);
 
+/*
+ * Lifecycle: stadia_controller_create starts an input and an output thread (NULL on failure; the
+ * device then stays with the caller). The controller ends when its input thread stops reading,
+ * because the device failed (e.g. unplugged) or stadia_controller_destroy asked it to. The input
+ * thread then joins the output thread, finishes the device I/O, calls stadia_destroy_callback
+ * (libstadia never touches the device after that, so the callback may close it) and frees the
+ * controller. This is the only teardown; it runs once per controller.
+ *
+ * stadia_controller_destroy only requests that end: it neither blocks nor calls back, so it may be
+ * called while holding the lock that the destroy callback takes, and repeated calls are harmless.
+ * The caller must know that the controller is still alive, i.e. its destroy callback has not
+ * returned yet (main.c: listed in active_devices while holding active_devices_lock).
+ */
 struct stadia_controller *stadia_controller_create(struct hid_device *device);
 void stadia_controller_set_vibration(struct stadia_controller *controller, BYTE small_motor, BYTE big_motor);
 void stadia_controller_destroy(struct stadia_controller *controller);

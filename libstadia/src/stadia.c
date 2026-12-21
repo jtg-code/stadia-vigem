@@ -77,6 +77,72 @@ BOOL stadia_parse_report(const BYTE *report, size_t length, struct stadia_state 
     return TRUE;
 }
 
+/*
+ * Cancels a read or write of the device that is still in flight and waits until it has completed,
+ * so the owner may close and free the device (its OVERLAPPED structures and buffers) right after.
+ * Only called when no other thread uses the device any more.
+ */
+static void _stadia_cancel_pending_io(struct hid_device *device)
+{
+    DWORD transferred = 0;
+
+    if (device->read_pending)
+    {
+        CancelIoEx(device->handle, &device->input_ol);
+        GetOverlappedResult(device->handle, &device->input_ol, &transferred, TRUE);
+        device->read_pending = FALSE;
+    }
+
+    if (device->write_pending)
+    {
+        CancelIoEx(device->handle, &device->output_ol);
+        GetOverlappedResult(device->handle, &device->output_ol, &transferred, TRUE);
+        device->write_pending = FALSE;
+    }
+}
+
+/*
+ * Ends a started controller. Runs on its input thread after the read loop, so there is exactly one
+ * teardown per controller: stop and join the output thread, finish the device I/O, hand the device
+ * back via stadia_destroy_callback, then close the handles and free the controller.
+ */
+static void _stadia_controller_teardown(struct stadia_controller *controller)
+{
+    controller->active = FALSE;
+    SetEvent(controller->stopping_event);
+
+    DWORD joined = WaitForSingleObject(controller->output_thread, INFINITE);
+
+    if (joined == WAIT_OBJECT_0)
+    {
+        _stadia_cancel_pending_io(controller->device);
+    }
+    else
+    {
+        last_error = STADIA_ERROR_THREAD_JOIN_FAILURE;
+    }
+
+    // stadia_controller_destroy may be called until this callback has returned, so the events
+    // stay open until then.
+    if (stadia_destroy_callback != NULL)
+    {
+        stadia_destroy_callback(controller);
+    }
+
+    if (joined != WAIT_OBJECT_0)
+    {
+        // The output thread may still run: keep the controller instead of freeing memory in use.
+        return;
+    }
+
+    CloseHandle(controller->output_thread);
+    CloseHandle(controller->input_thread);
+    CloseHandle(controller->output_event);
+    CloseHandle(controller->stopping_event);
+
+    free(controller);
+}
+
 static DWORD WINAPI _stadia_input_thread(LPVOID lparam)
 {
     struct stadia_controller *controller = (struct stadia_controller *)lparam;
@@ -84,10 +150,13 @@ static DWORD WINAPI _stadia_input_thread(LPVOID lparam)
 
     while (controller->active)
     {
-        while ((bytes_read = hid_get_input_report(controller->device, STADIA_READ_TIMEOUT)) == 0)
+        // A stop request cancels a pending read. If it came between two reads, the next read is
+        // still in flight here; checking active ends the loop anyway (the teardown cancels it).
+        while ((bytes_read = hid_get_input_report(controller->device, STADIA_READ_TIMEOUT)) == 0 &&
+               controller->active)
             ;
 
-        if (bytes_read < 0)
+        if (bytes_read <= 0)
         {
             break;
         }
@@ -111,7 +180,11 @@ static DWORD WINAPI _stadia_input_thread(LPVOID lparam)
         stadia_update_callback(controller, &controller->state);
     }
 
-    stadia_controller_destroy(controller);
+    // Not started: stadia_controller_create failed and cleans up itself.
+    if (controller->started)
+    {
+        _stadia_controller_teardown(controller);
+    }
 
     return 0;
 }
@@ -145,6 +218,62 @@ static DWORD WINAPI _stadia_output_thread(LPVOID lparam)
     return 0;
 }
 
+/*
+ * Undoes a stadia_controller_create that failed half way. The suspended threads run to their end
+ * without reading (active and started are FALSE, so the input thread does no teardown); then all
+ * handles and the controller are released. The device stays with the caller.
+ */
+static void _stadia_controller_abort(struct stadia_controller *controller)
+{
+    HANDLE threads[2];
+    DWORD thread_count = 0;
+
+    controller->active = FALSE;
+    if (controller->stopping_event != NULL)
+    {
+        SetEvent(controller->stopping_event);
+    }
+
+    if (controller->input_thread != NULL)
+    {
+        threads[thread_count++] = controller->input_thread;
+    }
+    if (controller->output_thread != NULL)
+    {
+        threads[thread_count++] = controller->output_thread;
+    }
+
+    for (DWORD i = 0; i < thread_count; i++)
+    {
+        ResumeThread(threads[i]);
+    }
+
+    if (thread_count > 0 && WaitForMultipleObjects(thread_count, threads, TRUE, INFINITE) >= WAIT_OBJECT_0 + thread_count)
+    {
+        // A thread may still run: keep the controller instead of freeing memory in use.
+        last_error = STADIA_ERROR_THREAD_JOIN_FAILURE;
+        return;
+    }
+
+    // The initial vibration report may still be in flight; the caller closes the device next.
+    _stadia_cancel_pending_io(controller->device);
+
+    for (DWORD i = 0; i < thread_count; i++)
+    {
+        CloseHandle(threads[i]);
+    }
+    if (controller->output_event != NULL)
+    {
+        CloseHandle(controller->output_event);
+    }
+    if (controller->stopping_event != NULL)
+    {
+        CloseHandle(controller->stopping_event);
+    }
+
+    free(controller);
+}
+
 struct stadia_controller *stadia_controller_create(struct hid_device *device)
 {
     if (!hid_send_output_report(device, init_vibration, sizeof(init_vibration), STADIA_READ_TIMEOUT) <= 0)
@@ -159,7 +288,13 @@ struct stadia_controller *stadia_controller_create(struct hid_device *device)
                                     .lpSecurityDescriptor = NULL,
                                     .bInheritHandle = TRUE};
 
-    struct stadia_controller *controller = (struct stadia_controller *)malloc(sizeof(struct stadia_controller));
+    // calloc: handles start as NULL, started as FALSE
+    struct stadia_controller *controller = (struct stadia_controller *)calloc(1, sizeof(struct stadia_controller));
+    if (controller == NULL)
+    {
+        last_error = STADIA_ERROR_RESOURCE_FAILURE;
+        return NULL;
+    }
     controller->device = device;
     controller->active = TRUE;
 
@@ -171,17 +306,28 @@ struct stadia_controller *stadia_controller_create(struct hid_device *device)
     controller->stopping_event = CreateEvent(&security, TRUE, FALSE, NULL);
     controller->output_event = CreateEvent(&security, TRUE, FALSE, NULL);
 
-    // Create threads.
+    if (controller->stopping_event == NULL || controller->output_event == NULL)
+    {
+        _stadia_controller_abort(controller);
+
+        last_error = STADIA_ERROR_RESOURCE_FAILURE;
+        return NULL;
+    }
+
+    // Create threads (suspended, so nothing runs before both exist).
     controller->input_thread = CreateThread(&security, 0, _stadia_input_thread, controller, CREATE_SUSPENDED, NULL);
     controller->output_thread = CreateThread(&security, 0, _stadia_output_thread, controller, CREATE_SUSPENDED, NULL);
 
     if (controller->input_thread == NULL || controller->output_thread == NULL)
     {
-        stadia_controller_destroy(controller);
+        _stadia_controller_abort(controller);
 
         last_error = STADIA_ERROR_THREAD_CREATE_FAILURE;
         return NULL;
     }
+
+    // From here on the input thread owns the teardown.
+    controller->started = TRUE;
 
     ResumeThread(controller->input_thread);
     ResumeThread(controller->output_thread);
@@ -203,35 +349,8 @@ void stadia_controller_set_vibration(struct stadia_controller *controller, BYTE 
 
 void stadia_controller_destroy(struct stadia_controller *controller)
 {
-    CancelIoEx(controller->device->handle, &controller->device->input_ol);
-
+    // Only a request (see stadia.h): the input thread ends its read loop and tears down.
     controller->active = FALSE;
     SetEvent(controller->stopping_event);
-
-    INT thread_count = 0;
-    HANDLE threads[2];
-
-    WaitForMultipleObjects(2, threads, TRUE, INFINITE);
-
-    if (controller->input_thread != NULL)
-    {
-        threads[thread_count++] = controller->input_thread;
-    }
-
-    if (controller->output_thread != NULL)
-    {
-        threads[thread_count++] = controller->output_thread;
-    }
-
-    CloseHandle(controller->stopping_event);
-    CloseHandle(controller->output_event);
-
-    for (INT i = 0; i < thread_count; i++)
-    {
-        CloseHandle(threads[i]);
-    }
-
-    stadia_destroy_callback(controller);
-
-    free(controller);
+    CancelIoEx(controller->device->handle, &controller->device->input_ol);
 }
