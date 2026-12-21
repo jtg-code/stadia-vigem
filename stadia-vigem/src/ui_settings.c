@@ -99,7 +99,7 @@ static void show_page(int index)
 static HWND create_placeholder_page(HWND parent, const RECT *rc)
 {
     HWND hwnd = CreateWindowEx(WS_EX_CONTROLPARENT, TEXT("STATIC"),
-                               TEXT("Der Makro-Bereich ist in diesem Stand noch nicht verf\u00fcgbar."),
+                               TEXT("Der Makro-Bereich konnte nicht geladen werden."),
                                WS_CHILD | SS_LEFT, rc->left + ui_scale(12), rc->top + ui_scale(12),
                                rc->right - rc->left - ui_scale(24), ui_scale(24), parent, NULL, GetModuleHandle(NULL),
                                NULL);

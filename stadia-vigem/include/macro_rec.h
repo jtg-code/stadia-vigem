@@ -1,6 +1,6 @@
 /*
  * macro_rec.h -- Macro recorder: turns a stream of pad states into macro steps.
- * Owner: SV-MAKRO-3 (additive changes only; the placeholder fields may be replaced).
+ * Owner: SV-MAKRO-3 (fields are final since SV-MAKRO-3; additive changes only).
  *
  * Pure (no threads, no I/O); timestamps are injected in microseconds (QPC of the report).
  * - The first sample after rec_start is the baseline. Recording starts with the first change

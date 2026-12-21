@@ -1,6 +1,6 @@
 /*
  * app_api.h -- Interface between the UI and the application (frozen after SV-MAKRO-1).
- * Stub in SV-MAKRO-1, real implementation in SV-MAKRO-5.
+ * Implemented in SV-MAKRO-5 (see src/app_api.c).
  */
 
 #ifndef APP_API_H
